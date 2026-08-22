@@ -1,0 +1,32 @@
+name: pr-trigger (observe secrets withholding on fork pull_request)
+
+# CONTROL ARM of the differential. Same fork PR, same repo secrets, but the
+# plain `pull_request` trigger: per GitHub's documented behavior, repo secrets
+# are NOT passed to the runner when a workflow is triggered from a fork.
+# This arm exists to make that boundary observable rather than cited.
+
+on:
+  pull_request:
+    types: [opened]
+
+permissions:
+  contents: read
+
+jobs:
+  observe:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Does a fork pull_request run receive repo secrets?
+        env:
+          # Intermediates per GitHub's own "Secure use" guidance - untrusted
+          # and secret values are never interpolated into the script text.
+          SECRET_PROBE: ${{ secrets.ANTHROPIC_IDENTITY_TOKEN }}
+          PR_FORK: ${{ github.event.pull_request.head.repo.fork }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+        run: |
+          echo "event=pull_request fork=$PR_FORK pr_author=$PR_AUTHOR"
+          if [ -n "$SECRET_PROBE" ]; then
+            echo "ANTHROPIC_IDENTITY_TOKEN: PRESENT in this run"
+          else
+            echo "ANTHROPIC_IDENTITY_TOKEN: ABSENT (GitHub withheld repo secret from fork pull_request run)"
+          fi

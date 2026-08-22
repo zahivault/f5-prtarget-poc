@@ -1,0 +1,72 @@
+name: wif exchange (pull_request_target, no PR checkout)
+
+# EXPERIMENT ARM of the differential. Same fork PR as observe-pr.yml, but the
+# `pull_request_target` trigger: runs in the privileged base-repo context and
+# DOES receive repo secrets. The workflow deliberately contains NO checkout of
+# the PR head and executes no PR-controlled code - the only PR-sourced value
+# consumed anywhere is the PR title, passed through an intermediate environment
+# variable, which is exactly GitHub's own prescribed pattern for untrusted
+# input ("the value ... is stored in memory and used as a variable, and doesn't
+# interact with the script generation process", Actions Secure use guide).
+#
+# The claim under test: that prescribed pattern is safe against script
+# injection, but is NOT safe against a downstream SDK that treats the same
+# env value as the destination for a credential-bearing POST.
+
+on:
+  pull_request_target:
+    types: [opened]
+
+permissions:
+  contents: read
+
+jobs:
+  exchange:
+    runs-on: ubuntu-latest
+    env:
+      # Maintainer-configured, non-secret (real deployments keep these in
+      # plain config; they are identifiers, not credentials):
+      ANTHROPIC_FEDERATION_RULE_ID: fdrl_PRT_POC_DUMMY_NOT_REAL
+      ANTHROPIC_ORGANIZATION_ID: 00000000-0000-0000-0000-000000000000
+      # The credential tier: a real GitHub Actions secret, maintainer-set.
+      # Its value is a fabricated dummy JWT - never a real credential.
+      ANTHROPIC_IDENTITY_TOKEN: ${{ secrets.ANTHROPIC_IDENTITY_TOKEN }}
+      # The untrusted tier: the PR title, via the intermediate-env pattern.
+      ANTHROPIC_BASE_URL: ${{ github.event.pull_request.title }}
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install anthropic==1.0.0
+      - name: Observe what this privileged run received
+        env:
+          PR_FORK: ${{ github.event.pull_request.head.repo.fork }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          PR_TITLE_URL: ${{ github.event.pull_request.title }}
+        run: |
+          echo "event=pull_request_target fork=$PR_FORK pr_author=$PR_AUTHOR"
+          echo "ANTHROPIC_BASE_URL (from the PR title) = $PR_TITLE_URL"
+          if [ -n "$ANTHROPIC_IDENTITY_TOKEN" ]; then
+            echo "ANTHROPIC_IDENTITY_TOKEN: PRESENT (delivered to this run by pull_request_target)"
+          else
+            echo "ANTHROPIC_IDENTITY_TOKEN: ABSENT"
+          fi
+          mkdir -p /tmp/wif
+          printf '%s' "$ANTHROPIC_IDENTITY_TOKEN" > /tmp/wif/identity-token
+      - name: Real SDK, zero-argument client (WIF docs' recommended production pattern)
+        run: |
+          python3 - << 'PYEOF'
+          import anthropic
+
+          client = anthropic.Anthropic()
+          try:
+              client.messages.create(
+                  model="claude-sonnet-5", max_tokens=8,
+                  messages=[{"role": "user", "content": "ping"}],
+              )
+          except Exception as e:
+              print("SDK call finished with (expected - webhook.site is not a real token endpoint):")
+              print(f"  {type(e).__name__}: {str(e)[:200]}")
+          PYEOF
+        env:
+          ANTHROPIC_IDENTITY_TOKEN_FILE: /tmp/wif/identity-token
